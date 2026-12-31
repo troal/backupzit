@@ -122,3 +122,75 @@ func TestScheduleFromForm(t *testing.T) {
 		t.Error("daily schedule without days accepted")
 	}
 }
+
+// Tests for scheduleMatchesAt and scheduleMatchesNow (used by repo check scheduling).
+
+func TestScheduleMatchesAt(t *testing.T) {
+	// Test daily schedule with specific day of week
+	sched := Schedule{Kind: SchedDaily, Times: []string{"03:00"}, Days: []int{0}} // Sunday at 3am
+	sunday := time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC)
+	if !scheduleMatchesAt(sched, sunday) {
+		t.Errorf("expected schedule to match Sunday at 3am")
+	}
+	monday := time.Date(2026, 12, 28, 3, 0, 0, 0, time.UTC)
+	if scheduleMatchesAt(sched, monday) {
+		t.Errorf("expected schedule not to match Monday")
+	}
+
+	// Test daily schedule with multiple times
+	sched2 := Schedule{Kind: SchedDaily, Times: []string{"03:00", "15:00"}}
+	afternoon := time.Date(2026, 12, 27, 15, 0, 0, 0, time.UTC)
+	if !scheduleMatchesAt(sched2, afternoon) {
+		t.Errorf("expected schedule to match at 15:00")
+	}
+
+	// Test interval schedule
+	sched3 := Schedule{Kind: SchedInterval, EveryMinutes: 60}
+	hourMark := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	if !scheduleMatchesAt(sched3, hourMark) {
+		t.Errorf("expected interval schedule to match on the hour")
+	}
+	halfPast := time.Date(2026, 12, 27, 10, 30, 0, 0, time.UTC)
+	if scheduleMatchesAt(sched3, halfPast) {
+		t.Errorf("expected interval schedule not to match at half past")
+	}
+
+	// Test monthly schedule
+	sched4 := Schedule{Kind: SchedMonthly, DayOfMonth: 15, Times: []string{"02:00"}}
+	onFifteenth := time.Date(2026, 12, 15, 2, 0, 0, 0, time.UTC)
+	if !scheduleMatchesAt(sched4, onFifteenth) {
+		t.Errorf("expected monthly schedule to match on the 15th")
+	}
+	onSixteenth := time.Date(2026, 12, 16, 2, 0, 0, 0, time.UTC)
+	if scheduleMatchesAt(sched4, onSixteenth) {
+		t.Errorf("expected monthly schedule not to match on the 16th")
+	}
+}
+
+func TestScheduleMatchesNowWindow(t *testing.T) {
+	sched := Schedule{Kind: SchedDaily, Times: []string{"03:00"}}
+	// Schedule fired 10 minutes ago — should match
+	tenMinAgo := time.Now().Add(-10 * time.Minute)
+	if !scheduleMatchesNow(sched, tenMinAgo) {
+		t.Errorf("expected schedule to match within 30-minute window")
+	}
+	// Schedule fired 45 minutes ago — should not match
+	fortyFiveMinAgo := time.Now().Add(-45 * time.Minute)
+	if scheduleMatchesNow(sched, fortyFiveMinAgo) {
+		t.Errorf("expected schedule not to match outside 30-minute window")
+	}
+}
+
+func TestMatchTime(t *testing.T) {
+	t1 := time.Date(2026, 12, 27, 3, 15, 0, 0, time.UTC)
+	if !matchTime("03:15", t1) {
+		t.Errorf("expected matchTime to match 03:15")
+	}
+	if matchTime("04:00", t1) {
+		t.Errorf("expected matchTime not to match 04:00")
+	}
+	// Invalid time string
+	if matchTime("not a time", t1) {
+		t.Errorf("expected matchTime to reject invalid string")
+	}
+}

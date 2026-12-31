@@ -682,6 +682,7 @@ systemctl start backupzit-server</pre></li>
         <option value="quarterly" {{if eq .CheckEvery "quarterly"}}selected{{end}}>{{T "every three months"}}</option>
         <option value="off" {{if eq .CheckEvery "off"}}selected{{end}}>{{T "never"}}</option>
       </select></label>
+    <label>{{T "Or schedule (overrides the interval above)"}} <small>{{T "cron expression, e.g. '0 3 * * 0' for weekly on Sunday at 3am; leave blank to use the interval"}}</small><input name="check_schedule" class="mono" value="{{.CheckSchedule}}"></label>
     <label class="check"><input type="checkbox" name="check_cloud" {{if .CheckCloud}}checked{{end}}> {{T "Also on cloud storage (S3, Azure)"}} <small>{{T "downloads all data each time, which the provider may charge for"}}</small></label>
     <div><button>{{T "Save restore test settings"}}</button></div>
   </form>

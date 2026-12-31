@@ -54,6 +54,12 @@ func (x RestoreTestSettings) Validate() error {
 	if x.BootMinutes < 1 || x.BootMinutes > 60 {
 		return errors.New("the boot test waits between 1 and 60 minutes")
 	}
+	// Validate the check schedule if set.
+	if x.CheckSchedule != "" {
+		if _, err := ParseSchedule(x.CheckSchedule); err != nil {
+			return fmt.Errorf("invalid data check schedule: %w", err)
+		}
+	}
 	return nil
 }
 
