@@ -33,7 +33,10 @@ type RestoreTestSettings struct {
 	// "monthly" or "quarterly"; CheckCloud includes S3 and Azure targets
 	// (downloading everything costs there).
 	CheckEvery string `json:"check_every"`
-	CheckCloud bool   `json:"check_cloud"`
+	// CheckSchedule is an optional cron expression that overrides CheckEvery,
+	// scheduling the data checks at specific days and times (0.87).
+	CheckSchedule string `json:"check_schedule,omitempty"`
+	CheckCloud    bool   `json:"check_cloud"`
 }
 
 var defaultRestoreTests = RestoreTestSettings{Enabled: true, Every: "weekly", Files: 10, MaxMB: 100, Blocks: 100, BootMinutes: 5, CheckEvery: "monthly"}
@@ -173,7 +176,8 @@ func (s *Server) handleSettingsRestoreTests(w http.ResponseWriter, r *http.Reque
 	x := RestoreTestSettings{Enabled: r.FormValue("enabled") == "on", Every: r.FormValue("every"),
 		Files: atoi("files"), MaxMB: atoi("max_mb"), Blocks: atoi("blocks"),
 		BootVMs: r.FormValue("boot_vms") == "on", BootMinutes: atoi("boot_minutes"),
-		CheckEvery: r.FormValue("check_every"), CheckCloud: r.FormValue("check_cloud") == "on"}
+		CheckEvery: r.FormValue("check_every"), CheckSchedule: r.FormValue("check_schedule"),
+		CheckCloud: r.FormValue("check_cloud") == "on"}
 	if r.FormValue("check_every") == "" { // a form without the data check keeps it
 		cur := s.store.restoreTestSettings(r.Context())
 		x.CheckEvery, x.CheckCloud = cur.CheckEvery, cur.CheckCloud

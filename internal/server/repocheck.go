@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,7 +19,7 @@ import (
 // repository and verifies it, which finds damage (bit rot, a failing NAS
 // disk) that restore tests of a few files would miss. Checks run per
 // repository — jobs of one agent on one target share it — on the interval of
-// Settings → Restore tests.
+// Settings → Restore tests, or at a scheduled time if configured.
 
 // minRepoCheckVersion is the first agent version that checks repositories.
 const minRepoCheckVersion = "0.39.0"
@@ -67,13 +69,41 @@ func (s *Store) queueRepoCheckOf(ctx context.Context, jobID, agentID, targetID i
 }
 
 // queueDueRepoChecks queues a check of every repository not checked within
-// the interval (cloud storage only when allowed: reading all data costs).
-// A repository is first checked once it is older than the interval.
+// the interval (cloud storage only when allowed: reading all data costs),
+// or at the scheduled time if a check schedule is configured. A repository
+// is first checked once it is older than the interval (or the schedule
+// says to run).
 func (s *Store) queueDueRepoChecks(ctx context.Context, now time.Time) ([]int64, error) {
 	x := s.restoreTestSettings(ctx)
-	every := x.repoCheckInterval()
-	if every == 0 {
-		return nil, nil
+	// If a check schedule is configured, run only when it says so.
+	if x.CheckSchedule != "" {
+		sched, err := ParseSchedule(x.CheckSchedule)
+		if err != nil {
+			return nil, err
+		}
+		// Check if it's time to run based on the schedule (last 30 min window).
+		// If the schedule says to run now (or within the last tick), queue the checks.
+		// Deduplication prevents re-queuing on subsequent ticks.
+		cronExpr := sched.Encode()
+		if cronExpr == "" {
+			return nil, nil // manual schedule — nothing to run
+		}
+		// Parse as cron to check if it matches the current time.
+		cronExprFields := strings.Fields(cronExpr)
+		if len(cronExprFields) != 5 {
+			return nil, fmt.Errorf("invalid check schedule %q", x.CheckSchedule)
+		}
+		// Check if the schedule matches the current minute (simplified).
+		if !scheduleMatchesNow(sched, now) {
+			return nil, nil
+		}
+		// Continue to queue checks below.
+	} else {
+		// No schedule configured — use the interval.
+		every := x.repoCheckInterval()
+		if every == 0 {
+			return nil, nil
+		}
 	}
 	// The due pair itself is checked: a job with runs under two repository
 	// URLs (rotating USB disks, a moved folder) would otherwise get its newest
@@ -290,4 +320,77 @@ func (s *Store) repoRetentionHold(ctx context.Context, targetID int64, repoURL s
 		return true
 	}
 	return hold
+}
+
+// scheduleMatchesNow checks if the given schedule matches the current time,
+// allowing a 30-minute window to account for the scheduler tick interval.
+// This is used for scheduled repo checks: if the schedule says to run at
+// 3am and the scheduler ticks at 3:15am, we still queue the checks.
+func scheduleMatchesNow(sched Schedule, now time.Time) bool {
+	// For simplicity, check if the schedule would have fired within the
+	// last 30 minutes. The scheduler ticks every 20 seconds, so this is
+	// more than enough time to catch the scheduled time.
+	// We check the previous 30 minutes in 1-minute increments.
+	for m := 0; m < 30; m++ {
+		t := now.Add(-time.Duration(m) * time.Minute)
+		if scheduleMatchesAt(sched, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// scheduleMatchesAt checks if the schedule matches at the given exact time.
+func scheduleMatchesAt(sched Schedule, t time.Time) bool {
+	switch sched.Kind {
+	case SchedDaily:
+		// Check if the current weekday is in the schedule and the time matches.
+		for _, d := range sched.Days {
+			if int(t.Weekday()) == d {
+				for _, timeStr := range sched.Times {
+					if matchTime(timeStr, t) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	case SchedInterval:
+		// For interval schedules, check if it's within the time window.
+		if sched.FromHour > 0 && t.Hour() < sched.FromHour {
+			return false
+		}
+		if sched.ToHour > 0 && t.Hour() >= sched.ToHour {
+			return false
+		}
+		// Check if it's time to run (simplified: run at the interval boundary).
+		minutes := t.Hour()*60 + t.Minute()
+		return minutes%sched.EveryMinutes == 0
+	case SchedMonthly:
+		if t.Day() != sched.DayOfMonth {
+			return false
+		}
+		for _, timeStr := range sched.Times {
+			if matchTime(timeStr, t) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+// matchTime checks if the time string (HH:MM) matches the given time.
+func matchTime(timeStr string, t time.Time) bool {
+	parts := strings.Split(timeStr, ":")
+	if len(parts) != 2 {
+		return false
+	}
+	hour, err1 := strconv.Atoi(parts[0])
+	minute, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return t.Hour() == hour && t.Minute() == minute
 }
