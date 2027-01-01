@@ -56,17 +56,19 @@ func (s *Server) installScripts(ctx context.Context, tok, code, consoleURL strin
 		return out, err
 	}
 	base := strings.TrimRight(consoleURL, "/") + "/api/deploy/" + key + "/"
-	deb, debErr := s.agentPackage("deb")
-	rpm, rpmErr := s.agentPackage("rpm")
-	if debErr == nil || rpmErr == nil {
-		out.Linux = linuxScript(base, code, deb, rpm)
+	debAmd64, debAmd64Err := s.agentPackage("deb", "amd64")
+	debArm64, debArm64Err := s.agentPackage("deb", "arm64")
+	rpmAmd64, rpmAmd64Err := s.agentPackage("rpm", "amd64")
+	rpmArm64, rpmArm64Err := s.agentPackage("rpm", "arm64")
+	if debAmd64Err == nil || debArm64Err == nil || rpmAmd64Err == nil || rpmArm64Err == nil {
+		out.Linux = linuxScript(base, code, debAmd64, debArm64, rpmAmd64, rpmArm64)
 	}
-	msi, msiErr := s.agentPackage("msi")
-	legacy, legacyErr := s.agentPackage("legacy-msi")
+	msi, msiErr := s.agentPackage("msi", "")
+	legacy, legacyErr := s.agentPackage("legacy-msi", "")
 	if msiErr == nil || legacyErr == nil {
 		out.Windows = windowsScript(base, code, s.CertFingerprint, msi, legacy)
 	}
-	for _, err := range []error{debErr, rpmErr, msiErr, legacyErr} {
+	for _, err := range []error{debAmd64Err, debArm64Err, rpmAmd64Err, rpmArm64Err, msiErr, legacyErr} {
 		if err != nil {
 			s.log.Info("installation script without a package", "why", err)
 		}
@@ -74,25 +76,40 @@ func (s *Server) installScripts(ctx context.Context, tok, code, consoleURL strin
 	return out, nil
 }
 
-// linuxScript installs p (deb or rpm, whichever the system takes). It runs
-// under sh -s, so nothing in it may read the script from the input. The
-// certificate is not checked while downloading (curl and wget cannot pin the
-// console's own one): the SHA-256 is what protects, and the address holds
-// only the key for the package.
-func linuxScript(base, code string, deb, rpm agentPkg) string {
+// linuxScript installs the right package for the machine's architecture.
+// It runs under sh -s, so nothing in it may read the script from the input.
+// The certificate is not checked while downloading (curl and wget cannot pin
+// the console's own one): the SHA-256 is what protects, and the address
+// holds only the key for the package.
+func linuxScript(base, code string, debAmd64, debArm64, rpmAmd64, rpmArm64 agentPkg) string {
 	choose := func(p agentPkg) string {
 		if p.name == "" {
 			return "echo 'The console offers no package for this system.' >&2; exit 1"
 		}
 		return "f=" + shellQuote(p.name) + "; sum=" + p.sum + "; v=" + shellQuote(pkgVersion(p.name))
 	}
+	// For an amd64-only console, the generated script still works on amd64
+	// machines (the original behavior) and rejects aarch64 with the honest
+	// "no package for this system" message.
 	return `S=; [ "$(id -u)" = 0 ] || S=sudo
 $S sh -s <<'BACKUPZIT'
 # BackupZit agent: download from your console, check, install, enroll.
 set -eu
-[ "$(uname -m)" = x86_64 ] || { echo "The agent needs a 64-bit Intel/AMD system." >&2; exit 1; }
-if command -v dpkg >/dev/null 2>&1; then ` + choose(deb) + `
-elif command -v rpm >/dev/null 2>&1; then ` + choose(rpm) + `
+case "$(uname -m)" in
+x86_64) ;;
+aarch64) ;;
+*) echo "The agent is available for x86_64 and aarch64 (64-bit Intel/AMD and ARM)." >&2; exit 1;;
+esac
+if command -v dpkg >/dev/null 2>&1; then
+  case "$(uname -m)" in
+    x86_64) ` + choose(debAmd64) + ` ;;
+    aarch64) ` + choose(debArm64) + ` ;;
+  esac
+elif command -v rpm >/dev/null 2>&1; then
+  case "$(uname -m)" in
+    x86_64) ` + choose(rpmAmd64) + ` ;;
+    aarch64) ` + choose(rpmArm64) + ` ;;
+  esac
 else echo "Neither dpkg nor rpm found." >&2; exit 1; fi
 have=$(backupzit-agent version </dev/null 2>/dev/null) || have=
 if [ -n "$v" ] && [ "$have" = "backupzit-agent $v" ]; then echo "version $v is installed already"

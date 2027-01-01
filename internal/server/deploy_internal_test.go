@@ -51,18 +51,18 @@ func TestDeployHelpers(t *testing.T) {
 	os.WriteFile(filepath.Join(dist, "backupzit-agent_0.29.0_amd64.deb"), []byte("new"), 0o644)
 	os.WriteFile(filepath.Join(dist, "backupzit-agent-0.29.0-x64.msi"), []byte("msi"), 0o644)
 	os.WriteFile(filepath.Join(dist, "backupzit-agent-0.29.0-x64-legacy.msi"), []byte("legacy"), 0o644)
-	pkg, err := s.agentPackage("deb")
+	pkg, err := s.agentPackage("deb", "amd64")
 	if err != nil || pkg.name != "backupzit-agent_0.29.0_amd64.deb" || pkg.sum != "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437" || pkg.version != "0.29.0" || pkg.signed {
 		t.Errorf("deb: %+v %v", pkg, err)
 	}
 	p := pkg.path
-	if p, _ := s.agentPackage("msi"); p.name != "backupzit-agent-0.29.0-x64.msi" {
+	if p, _ := s.agentPackage("msi", ""); p.name != "backupzit-agent-0.29.0-x64.msi" {
 		t.Errorf("msi: %s", p.name)
 	}
-	if p, _ := s.agentPackage("legacy-msi"); p.name != "backupzit-agent-0.29.0-x64-legacy.msi" {
+	if p, _ := s.agentPackage("legacy-msi", ""); p.name != "backupzit-agent-0.29.0-x64-legacy.msi" {
 		t.Errorf("legacy: %s", p.name)
 	}
-	if _, err := s.agentPackage("rpm"); err == nil {
+	if _, err := s.agentPackage("rpm", "amd64"); err == nil {
 		t.Error("missing rpm not reported")
 	}
 
@@ -111,7 +111,7 @@ func TestAgentPackageSignedList(t *testing.T) {
 	write("backupzit-agent_0.62.0_amd64.deb", "agent 0.62.0", time.Hour)
 	write("backupzit-agent_0.61.0_amd64.deb", "agent 0.61.0", 0) // older version, newer file
 	write("backupzit-agent_0.99.0_amd64'$(id).deb", "planted", 0)
-	pkg, err := s.agentPackage("deb")
+	pkg, err := s.agentPackage("deb", "amd64")
 	if err != nil || pkg.name != "backupzit-agent_0.62.0_amd64.deb" || pkg.version != "0.62.0" || pkg.signed {
 		t.Fatalf("by version, odd names left out: %+v %v", pkg, err)
 	}
@@ -124,22 +124,22 @@ func TestAgentPackageSignedList(t *testing.T) {
 		os.WriteFile(list+".sig", []byte(update.Sign(raw, key)+"\n"), 0o644)
 	}
 	manifest("agent", "agent 0.62.0")
-	if pkg, err := s.agentPackage("deb"); err != nil || !pkg.signed {
+	if pkg, err := s.agentPackage("deb", "amd64"); err != nil || !pkg.signed {
 		t.Fatalf("listed package: %+v %v", pkg, err)
 	}
 	// The signed list keeps only agent installers (update, MED 14), so a
 	// repository package is not in it at all.
 	manifest("repo", "agent 0.62.0")
-	if _, err := s.agentPackage("deb"); err == nil || !strings.Contains(err.Error(), "not an agent installer") && !strings.Contains(err.Error(), "not in the signed list") {
+	if _, err := s.agentPackage("deb", "amd64"); err == nil || !strings.Contains(err.Error(), "not an agent installer") && !strings.Contains(err.Error(), "not in the signed list") {
 		t.Errorf("a repository package installed as an agent: %v", err)
 	}
 	manifest("agent", "agent 0.62.0")
 	write("backupzit-agent_0.62.0_amd64.deb", "agent 0.62.0, changed", time.Hour)
-	if _, err := s.agentPackage("deb"); err == nil || !strings.Contains(err.Error(), "not the one of release 0.62.0") {
+	if _, err := s.agentPackage("deb", "amd64"); err == nil || !strings.Contains(err.Error(), "not the one of release 0.62.0") {
 		t.Errorf("a changed package was installed: %v", err)
 	}
 	os.Remove(filepath.Join(dist, update.AgentManifestName("0.62.0")+".sig"))
-	if _, err := s.agentPackage("deb"); err == nil || !strings.Contains(err.Error(), "signature") {
+	if _, err := s.agentPackage("deb", "amd64"); err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Errorf("a list without its signature was used: %v", err)
 	}
 }

@@ -125,6 +125,30 @@ jobs:
           fi
           test -f "$RUNNER_TEMP/pkgexpanded/Resources/en.lproj/conclusion.html"
 
+  linux-arm64:
+    name: Build and vet (linux/arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build agent, server and repository packages for linux/arm64
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+            -ldflags "-s -w -X main.version=0.0.0-ci" \
+            -o /tmp/backupzit-agent ./cmd/backupzit-agent
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+            -ldflags "-s -w -X main.version=0.0.0-ci" \
+            -o /tmp/backupzit-server ./cmd/backupzit-server
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath \
+            -ldflags "-s -w -X main.version=0.0.0-ci" \
+            -o /tmp/backupzit-repo ./cmd/backupzit-repo
+          file /tmp/backupzit-agent /tmp/backupzit-server /tmp/backupzit-repo | grep -q 'ELF 64-bit LSB executable, ARM aarch64'
+      - name: Vet linux/arm64
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go vet ./...
+
   staticcheck:
     name: staticcheck
     runs-on: ubuntu-latest

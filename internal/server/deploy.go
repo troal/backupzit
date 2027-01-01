@@ -221,13 +221,15 @@ type agentPkg struct {
 }
 
 // agentPackage picks the agent package of a format (deb, rpm, msi,
-// legacy-msi) of the newest version in the downloads and checks it against
-// the signed list of the agent installers of that version, as agent updates
-// do (MED 12: before, the newest file by date was taken, checked only
-// against its own checksum). A console without such a list (older or
-// development packages) still installs the package, checked by its
-// checksum only; the installation log says so.
-func (s *Server) agentPackage(format string) (agentPkg, error) {
+// legacy-msi) and architecture of the newest version in the downloads and
+// checks it against the signed list of the agent installers of that version,
+// as agent updates do (MED 12: before, the newest file by date was taken,
+// checked only against its own checksum). A console without such a list
+// (older or development packages) still installs the package, checked by its
+// checksum only; the installation log says so. For Windows formats, arch is
+// ignored (no arch-specific packaging); for deb and rpm, it selects by
+// architecture (Debian uses "arm64", RPM uses "aarch64" for the same machine).
+func (s *Server) agentPackage(format, arch string) (agentPkg, error) {
 	if s.DistDir == "" {
 		return agentPkg{}, errors.New("no agent packages are offered (downloads folder not set)")
 	}
@@ -256,10 +258,33 @@ func (s *Server) agentPackage(format string) (agentPkg, error) {
 			f = "msi"
 		case strings.HasSuffix(n, "_amd64.deb"):
 			f = "deb"
+		case strings.HasSuffix(n, "_arm64.deb"):
+			f = "deb"
 		case strings.HasSuffix(n, ".x86_64.rpm"):
+			f = "rpm"
+		case strings.HasSuffix(n, ".aarch64.rpm"):
 			f = "rpm"
 		}
 		if f != format {
+			continue
+		}
+		// Windows has one installer for all machines; select the others
+		// by their package's architecture (amd64, arm64) — Debian uses
+		// the same name on the two package formats, RPM does not:
+		// .x86_64.rpm, .aarch64.rpm (the agent binary is identical,
+		// only the packaging differs).
+		switch {
+		case f == "msi" || f == "legacy-msi":
+			// arch is irrelevant for Windows
+		case strings.HasSuffix(n, "_amd64.deb") || strings.HasSuffix(n, ".x86_64.rpm"):
+			if arch != "amd64" {
+				continue
+			}
+		case strings.HasSuffix(n, "_arm64.deb") || strings.HasSuffix(n, ".aarch64.rpm"):
+			if arch != "arm64" {
+				continue
+			}
+		default:
 			continue
 		}
 		fi, err := e.Info()
@@ -557,10 +582,18 @@ func (s *Server) deployLinux(ctx context.Context, d *deployment, q deployRequest
 	if len(f) < 4 {
 		return "", fmt.Errorf("unexpected answer: %q", info)
 	}
-	hostname, arch, format, uid := f[0], f[1], f[2], f[3]
-	d.logf("machine %s, %s, packages: %s", hostname, arch, format)
-	if arch != "x86_64" {
-		return "", fmt.Errorf("the agent is available for x86_64 (64-bit Intel/AMD) machines, not %s", arch)
+	hostname, unameArch, format, uid := f[0], f[1], f[2], f[3]
+	d.logf("machine %s, %s, packages: %s", hostname, unameArch, format)
+	// Map the kernel's name of the architecture to the one the agent
+	// packages use (Debian and Go: amd64, arm64; RPM: x86_64, aarch64).
+	arch := ""
+	switch unameArch {
+	case "x86_64":
+		arch = "amd64"
+	case "aarch64":
+		arch = "arm64"
+	default:
+		return "", fmt.Errorf("the agent is available for x86_64 and aarch64 (64-bit Intel/AMD and ARM), not %s", unameArch)
 	}
 	if format == "none" {
 		return "", errors.New("neither dpkg nor rpm found: install the agent by hand")
@@ -574,7 +607,7 @@ func (s *Server) deployLinux(ctx context.Context, d *deployment, q deployRequest
 		uuid = "" // the answer is an error message (a wrong sudo password, for one), not an enrollment
 	}
 	known := s.knownAgent(ctx, d, uuid)
-	pkg, err := s.agentPackage(format)
+	pkg, err := s.agentPackage(format, arch)
 	if err != nil {
 		return "", err
 	}
@@ -799,7 +832,7 @@ Restart-Service backupzit-agent
 	if n, _ := strconv.Atoi(major); n < 10 {
 		format = "legacy-msi" // Windows 7, Server 2008 R2, 2012 R2
 	}
-	pkg, err := s.agentPackage(format)
+	pkg, err := s.agentPackage(format, "")
 	if err != nil {
 		return "", err
 	}
