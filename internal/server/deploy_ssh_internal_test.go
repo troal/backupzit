@@ -29,6 +29,7 @@ type fakeSSH struct {
 	sudo     string // "nopasswd", "password" or "none"
 	sudoPass string // the password sudo accepts
 	echoBack bool   // the install prints the password (a broken or hostile script)
+	arch     string // machine architecture: "x86_64" (default) or "aarch64"
 
 	mu   sync.Mutex
 	runs []fakeRun
@@ -43,7 +44,11 @@ func (f *fakeSSH) handle(cmd, stdin string) (string, int) {
 	f.mu.Unlock()
 	switch {
 	case cmd == "sh -s" && strings.HasPrefix(stdin, "hostname;"):
-		return "web1\nx86_64\ndeb\n" + f.uid + "\n", 0
+		a := "x86_64"
+		if f.arch == "aarch64" {
+			a = "aarch64"
+		}
+		return "web1\n" + a + "\ndeb\n" + f.uid + "\n", 0
 	case cmd == "sudo -n true":
 		switch f.sudo {
 		case "nopasswd":
@@ -363,4 +368,31 @@ func TestDeploySSHSilentAndEndless(t *testing.T) {
 	if len(o.String()) != maxDeployOutput {
 		t.Errorf("%d bytes kept", len(o.String()))
 	}
+}
+
+// An aarch64 machine gets the arm64 package for installation (0.90, #215).
+func TestDeployLinuxArch(t *testing.T) {
+	dist := t.TempDir()
+	amd64 := filepath.Join(dist, "backupzit-agent_0.63.0_amd64.deb")
+	arm64 := filepath.Join(dist, "backupzit-agent_0.63.0_arm64.deb")
+	os.WriteFile(amd64, []byte("amd64"), 0o644)
+	os.WriteFile(arm64, []byte("arm64"), 0o644)
+	s := &Server{DistDir: dist}
+	f := &fakeSSH{t: t, uid: "0", arch: "aarch64"}
+	host, port, _ := net.SplitHostPort(f.serve(t))
+	q := deployRequest{Host: host, OS: "linux", User: "root", Password: "pw"}
+	q.Port, _ = strconv.Atoi(port)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if _, err := s.deployLinux(ctx, &deployment{secrets: q.secrets()}, q, "https://console:8443", "BZ1-CODE123"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range f.runs {
+		if strings.Contains(r.stdin, arm64) {
+			return // the arm64 package was deployed
+		}
+	}
+	t.Errorf("aarch64 machine did not receive the arm64 package")
 }

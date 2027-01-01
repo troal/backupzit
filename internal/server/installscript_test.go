@@ -1,6 +1,8 @@
 package server_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"html"
 	"net/http"
 	"net/url"
@@ -143,5 +145,49 @@ func TestInstallScripts(t *testing.T) {
 	}
 	if got := get(m[0] + "backupzit-agent_0.83.0_amd64.deb"); got != http.StatusNotFound {
 		t.Errorf("downloads go on after the codes were revoked: %d", got)
+	}
+}
+
+// The generated installation script selects the right package for the
+// machine's architecture (0.90, #215) and the checksum of each package is
+// written into the script (the script verifies it against the download).
+func TestInstallScriptLinuxArch(t *testing.T) {
+	e := setup(t)
+	e.srv.DistDir = t.TempDir()
+	put := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(e.srv.DistDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("backupzit-agent_0.90.0_amd64.deb", "amd64 deb")
+	put("backupzit-agent_0.90.0_arm64.deb", "arm64 deb")
+	admin := newClient(t, e)
+	admin.login("admin", "admin-pass-123")
+	_, _, page := admin.do("POST", "/agents/token", url.Values{"confirm": {"1"}, "reauth_password": {"admin-pass-123"}})
+	scriptRe := regexp.MustCompile(`(?s)<pre id="script-linux"[^>]*>(.*?)</pre>`)
+	m := scriptRe.FindStringSubmatch(page)
+	if m == nil {
+		t.Fatal("no linux script on the page")
+	}
+	script := html.UnescapeString(m[1])
+	// The script selects by architecture (uname -m) for both formats.
+	if !strings.Contains(script, "case \"$(uname -m)\" in") || !strings.Contains(script, "x86_64)") || !strings.Contains(script, "aarch64)") {
+		t.Errorf("the script does not select by architecture:\n%s", script)
+	}
+	// The package names and their checksums are baked into the script.
+	if !strings.Contains(script, "backupzit-agent_0.90.0_amd64.deb") {
+		t.Errorf("the script does not name the amd64 package:\n%s", script)
+	}
+	if !strings.Contains(script, "backupzit-agent_0.90.0_arm64.deb") {
+		t.Errorf("the script does not name the arm64 package:\n%s", script)
+	}
+	// Compute the checksums manually (fileSHA256 is unexported).
+	amd64Sum := sha256.Sum256([]byte("amd64 deb"))
+	arm64Sum := sha256.Sum256([]byte("arm64 deb"))
+	if !strings.Contains(script, hex.EncodeToString(amd64Sum[:])) {
+		t.Errorf("the script does not pin the amd64 package's checksum")
+	}
+	if !strings.Contains(script, hex.EncodeToString(arm64Sum[:])) {
+		t.Errorf("the script does not pin the arm64 package's checksum")
 	}
 }

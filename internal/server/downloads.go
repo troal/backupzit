@@ -123,41 +123,51 @@ type agentUpdate struct {
 	File, Version string
 }
 
-// packageKind returns the installer kind an agent uses: "msi", "legacy.msi",
-// "deb", "rpm" or "pkg" ("" if it cannot be updated from the console).
-func packageKind(a Agent) string {
+// pkgDesc is the package kind and architecture of an installer, used to
+// match agents to their updates. Linux packages are offered by architecture
+// (Debian uses "amd64"/"arm64", RPM uses "x86_64"/"aarch64" in the file
+// names); Windows and macOS installers are not architecture-specific.
+type pkgDesc struct {
+	kind string // "msi", "legacy.msi", "deb", "rpm", "pkg"
+	arch string // "amd64", "arm64" or "" (not architecture-specific)
+}
+
+// pkgKindForAgent returns the package description an agent needs for
+// an update ("msi"/"legacy.msi", "deb"/"rpm" + arch, or "pkg"), or a
+// description with kind "" if it cannot be updated from the console.
+func pkgKindForAgent(a Agent) pkgDesc {
 	if a.Recovery {
-		return ""
+		return pkgDesc{}
 	}
 	// Macs are recognised by their system name, not by the architecture:
-	// the Windows and Linux packages are amd64 only, while the macOS package
-	// is universal (Apple silicon and Intel). Checked before the amd64 rule
-	// below, which would otherwise exclude the Apple silicon Macs.
+	// the macOS package is universal (Apple silicon and Intel).
+	// Checked before the architecture-specific Linux rules below.
 	if agentPlatform(a) == GroupMacOS {
 		if a.Arch != "arm64" && a.Arch != "amd64" {
-			return ""
+			return pkgDesc{}
 		}
-		return "pkg"
+		return pkgDesc{kind: "pkg"}
 	}
-	if a.Arch != "amd64" {
-		return ""
+	// Linux: only amd64 and arm64 agents receive updates.
+	if a.Arch != "amd64" && a.Arch != "arm64" {
+		return pkgDesc{}
 	}
 	osName := strings.ToLower(a.OS)
 	switch {
 	case windowsOS(osName):
 		if strings.HasSuffix(a.Version, "-legacy") {
-			return "legacy.msi"
+			return pkgDesc{kind: "legacy.msi"}
 		}
-		return "msi"
+		return pkgDesc{kind: "msi"}
 	case a.OS == "":
-		return ""
+		return pkgDesc{}
 	case strings.Contains(osName, "debian"), strings.Contains(osName, "ubuntu"), strings.Contains(osName, "proxmox"), strings.Contains(osName, "mint"):
-		return "deb"
+		return pkgDesc{kind: "deb", arch: a.Arch}
 	case strings.Contains(osName, "alma"), strings.Contains(osName, "rocky"), strings.Contains(osName, "red hat"), strings.Contains(osName, "centos"),
 		strings.Contains(osName, "fedora"), strings.Contains(osName, "oracle"), strings.Contains(osName, "suse"):
-		return "rpm"
+		return pkgDesc{kind: "rpm", arch: a.Arch}
 	}
-	return ""
+	return pkgDesc{}
 }
 
 func fileKind(name string) string {
@@ -179,6 +189,35 @@ func fileKind(name string) string {
 		return "pkg"
 	}
 	return ""
+}
+
+// pkgKindForFile returns the package description of a file name: the kind
+// (installer type) and, for Linux packages, the architecture. An installer
+// whose name does not contain the architecture (older releases and
+// development builds) is treated as amd64, the default architecture.
+func pkgKindForFile(name string) pkgDesc {
+	n := strings.ToLower(name)
+	switch {
+	case !strings.HasPrefix(n, "backupzit-agent"):
+		return pkgDesc{}
+	case strings.HasSuffix(n, "-legacy.msi"):
+		return pkgDesc{kind: "legacy.msi"}
+	case strings.HasSuffix(n, ".msi"):
+		return pkgDesc{kind: "msi"}
+	case strings.HasSuffix(n, "_arm64.deb"):
+		return pkgDesc{kind: "deb", arch: "arm64"}
+	case strings.HasSuffix(n, ".aarch64.rpm"):
+		return pkgDesc{kind: "rpm", arch: "arm64"}
+	case strings.HasSuffix(n, ".deb"):
+		// amd64 or legacy naming without arch in the name
+		return pkgDesc{kind: "deb", arch: "amd64"}
+	case strings.HasSuffix(n, ".rpm"):
+		// x86_64 or legacy naming without arch in the name
+		return pkgDesc{kind: "rpm", arch: "amd64"}
+	case strings.HasSuffix(n, "_darwin_universal.pkg"):
+		return pkgDesc{kind: "pkg"}
+	}
+	return pkgDesc{}
 }
 
 // availableUpdates maps agent IDs to the update offered for them. Agents
@@ -209,11 +248,14 @@ func (s *Server) newerPackages(agents []Agent, userMode bool) map[int64]agentUpd
 		name string
 		v    [3]int
 	}
-	best := map[string]pkg{}
+	best := map[pkgDesc]pkg{}
 	for _, e := range entries {
-		k := fileKind(e.Name())
+		k := pkgKindForFile(e.Name())
+		if k.kind == "" {
+			continue
+		}
 		m := pkgVersionRe.FindStringSubmatch(e.Name())
-		if k == "" || m == nil || !e.Type().IsRegular() {
+		if m == nil || !e.Type().IsRegular() {
 			continue
 		}
 		v, _ := parseVersion(m[1] + "." + m[2] + "." + m[3])
@@ -225,7 +267,11 @@ func (s *Server) newerPackages(agents []Agent, userMode bool) map[int64]agentUpd
 		if a.UserMode != userMode {
 			continue
 		}
-		p, ok := best[packageKind(a)]
+		k := pkgKindForAgent(a)
+		if k.kind == "" {
+			continue
+		}
+		p, ok := best[k]
 		if !ok {
 			continue
 		}

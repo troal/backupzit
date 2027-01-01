@@ -66,6 +66,25 @@ func TestDeployHelpers(t *testing.T) {
 		t.Error("missing rpm not reported")
 	}
 
+	// arm64 package selection (0.90, #215): each arch picks its newest
+	// independently; a missing arch is reported honestly.
+	os.WriteFile(filepath.Join(dist, "backupzit-agent_0.29.0_arm64.deb"), []byte("arm"), 0o644)
+	os.WriteFile(filepath.Join(dist, "backupzit-agent-0.29.0-1.aarch64.rpm"), []byte("aarch"), 0o644)
+	if p, err := s.agentPackage("deb", "arm64"); err != nil || p.name != "backupzit-agent_0.29.0_arm64.deb" {
+		t.Errorf("arm64 deb: %+v %v", p, err)
+	}
+	if p, err := s.agentPackage("rpm", "arm64"); err != nil || p.name != "backupzit-agent-0.29.0-1.aarch64.rpm" {
+		t.Errorf("arm64 rpm: %+v %v", p, err)
+	}
+	// An older arm64 release, newer amd64 release: each arch picks its own newest.
+	os.WriteFile(filepath.Join(dist, "backupzit-agent_0.29.1_amd64.deb"), []byte("newer"), 0o644)
+	if p, err := s.agentPackage("deb", "amd64"); err != nil || p.name != "backupzit-agent_0.29.1_amd64.deb" {
+		t.Errorf("amd64 deb (newer): %+v %v", p, err)
+	}
+	if p, err := s.agentPackage("deb", "arm64"); err != nil || p.name != "backupzit-agent_0.29.0_arm64.deb" {
+		t.Errorf("arm64 deb still on 0.29.0: %+v %v", p, err)
+	}
+
 	// One-time links: only the offered file, at most three downloads.
 	tok := s.deployState().offerFile(p)
 	mux := http.NewServeMux()

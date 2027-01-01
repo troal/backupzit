@@ -7,29 +7,33 @@ import (
 )
 
 // Each agent is offered the installer of its own system and architecture;
-// a Mac gets the universal package (Apple silicon and Intel).
+// Linux agents only for amd64 and arm64, a Mac gets the universal package
+// (Apple silicon and Intel).
 func TestPackageKind(t *testing.T) {
 	for _, c := range []struct {
-		os, arch, want string
+		os, arch string
+		want     pkgDesc
 	}{
-		{"Windows 11 Pro (build 26100)", "amd64", "msi"},
-		{"Hyper-V Server 2019  (build 17763)", "amd64", "msi"}, // #158: no "Windows" in the name
-		{"Microsoft Hyper-V Server 2016 (build 14393)", "amd64", "msi"},
-		{"Azure Stack HCI (build 20348)", "amd64", "msi"},
-		{"Ubuntu 24.04.1 LTS", "amd64", "deb"},
-		{"Rocky Linux 9.4 (Blue Onyx)", "amd64", "rpm"},
-		{"Ubuntu 24.04.1 LTS", "arm64", ""}, // no Linux arm64 packages
-		{"macOS 27.0.1 (26A434)", "arm64", "pkg"},
-		{"macOS 26.5.2 (25F79)", "amd64", "pkg"}, // Intel Macs too, since 0.60
-		{"macOS 26.5.2 (25F79)", "386", ""},
-		{"", "amd64", ""},
+		{"Windows 11 Pro (build 26100)", "amd64", pkgDesc{kind: "msi"}},
+		{"Hyper-V Server 2019  (build 17763)", "amd64", pkgDesc{kind: "msi"}}, // #158: no "Windows" in the name
+		{"Microsoft Hyper-V Server 2016 (build 14393)", "amd64", pkgDesc{kind: "msi"}},
+		{"Azure Stack HCI (build 20348)", "amd64", pkgDesc{kind: "msi"}},
+		{"Ubuntu 24.04.1 LTS", "amd64", pkgDesc{kind: "deb", arch: "amd64"}},
+		{"Rocky Linux 9.4 (Blue Onyx)", "amd64", pkgDesc{kind: "rpm", arch: "amd64"}},
+		{"Ubuntu 24.04.1 LTS", "arm64", pkgDesc{kind: "deb", arch: "arm64"}},
+		{"Rocky Linux 9.4 (Blue Onyx)", "arm64", pkgDesc{kind: "rpm", arch: "arm64"}},
+		{"Ubuntu 24.04.1 LTS", "386", pkgDesc{}},
+		{"macOS 27.0.1 (26A434)", "arm64", pkgDesc{kind: "pkg"}},
+		{"macOS 26.5.2 (25F79)", "amd64", pkgDesc{kind: "pkg"}}, // Intel Macs too, since 0.60
+		{"macOS 26.5.2 (25F79)", "386", pkgDesc{}},
+		{"", "amd64", pkgDesc{}},
 	} {
-		if got := packageKind(Agent{OS: c.os, Arch: c.arch}); got != c.want {
-			t.Errorf("%s/%s: %q, want %q", c.os, c.arch, got, c.want)
+		if got := pkgKindForAgent(Agent{OS: c.os, Arch: c.arch}); got != c.want {
+			t.Errorf("%s/%s: %+v, want %+v", c.os, c.arch, got, c.want)
 		}
 	}
-	if got := packageKind(Agent{OS: "macOS 27.0.1", Arch: "arm64", Recovery: true}); got != "" {
-		t.Errorf("recovery agent: %q", got)
+	if got := pkgKindForAgent(Agent{OS: "macOS 27.0.1", Arch: "arm64", Recovery: true}); got.kind != "" {
+		t.Errorf("recovery agent: %+v", got)
 	}
 }
 
@@ -42,6 +46,25 @@ func TestFileKindAndDownloadsOfMacPackage(t *testing.T) {
 	for _, n := range []string{"backupzit-agent_0.59.0_darwin_arm64.pkg", "backupzit-agent_0.59.0_darwin_amd64.pkg", "other_0.60.0_darwin_universal.pkg"} {
 		if got := fileKind(n); got != "" {
 			t.Errorf("fileKind(%s): %q", n, got)
+		}
+	}
+	// Arch-aware installer selection by file name (0.90, #215).
+	for _, c := range []struct {
+		name string
+		want pkgDesc
+	}{
+		{"backupzit-agent_0.90.0_amd64.deb", pkgDesc{kind: "deb", arch: "amd64"}},
+		{"backupzit-agent_0.90.0_arm64.deb", pkgDesc{kind: "deb", arch: "arm64"}},
+		{"backupzit-agent-0.90.0-1.x86_64.rpm", pkgDesc{kind: "rpm", arch: "amd64"}},
+		{"backupzit-agent-0.90.0-1.aarch64.rpm", pkgDesc{kind: "rpm", arch: "arm64"}},
+		{"backupzit-agent-0.90.0-x64.msi", pkgDesc{kind: "msi"}},
+		{"backupzit-agent-0.90.0-x64-legacy.msi", pkgDesc{kind: "legacy.msi"}},
+		// Older names (without an architecture) are for amd64 Linux machines.
+		{"backupzit-agent_0.59.0_amd64.deb", pkgDesc{kind: "deb", arch: "amd64"}},
+		{"backupzit-agent-0.59.0-1.x86_64.rpm", pkgDesc{kind: "rpm", arch: "amd64"}},
+	} {
+		if got := pkgKindForFile(c.name); got != c.want {
+			t.Errorf("pkgKindForFile(%s): %+v, want %+v", c.name, got, c.want)
 		}
 	}
 	title, _, _, _, ok := classify("backupzit-agent_0.60.0_darwin_universal.pkg")
@@ -75,6 +98,54 @@ func TestAvailableUpdatesForMac(t *testing.T) {
 	}
 	if u, ok := got[2]; ok {
 		t.Errorf("up-to-date Mac offered %+v", u)
+	}
+}
+
+// Linux agents get updates of their architecture (0.90, #215): each arch
+// independently picks the newest available version for it, just like the
+// initial installation path (agentPackage). An agent without an update
+// package for its arch gets no update (not the wrong arch).
+func TestAvailableUpdatesLinuxArch(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{
+		"backupzit-agent_0.87.0_amd64.deb",
+		"backupzit-agent_0.87.0_arm64.deb",
+		"backupzit-agent-0.87.0-1.x86_64.rpm",
+		"backupzit-agent-0.87.0-1.aarch64.rpm",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{DistDir: dir}
+	// Older amd64 agents of both formats get the amd64 update.
+	amdDeb := Agent{ID: 1, OS: "Ubuntu 24.04.1 LTS", Arch: "amd64", Version: "0.86.0"}
+	amdRpm := Agent{ID: 2, OS: "Rocky Linux 9.4 (Blue Onyx)", Arch: "amd64", Version: "0.86.0"}
+	// Older arm64 agents get the arm64 update.
+	armDeb := Agent{ID: 3, OS: "Ubuntu 24.04.1 LTS", Arch: "arm64", Version: "0.86.0"}
+	armRpm := Agent{ID: 4, OS: "Rocky Linux 9.4 (Blue Onyx)", Arch: "arm64", Version: "0.86.0"}
+	// Up-to-date agent gets none.
+	current := Agent{ID: 5, OS: "Ubuntu 24.04.1 LTS", Arch: "amd64", Version: "0.87.0"}
+	// 386 gets none (no update package for it).
+	_386 := Agent{ID: 6, OS: "Ubuntu 24.04.1 LTS", Arch: "386", Version: "0.86.0"}
+	got := s.availableUpdates([]Agent{amdDeb, amdRpm, armDeb, armRpm, current, _386})
+	if u := got[1]; u.File != "backupzit-agent_0.87.0_amd64.deb" {
+		t.Errorf("amd64 deb: %+v", u)
+	}
+	if u := got[2]; u.File != "backupzit-agent-0.87.0-1.x86_64.rpm" {
+		t.Errorf("amd64 rpm: %+v", u)
+	}
+	if u := got[3]; u.File != "backupzit-agent_0.87.0_arm64.deb" {
+		t.Errorf("arm64 deb: %+v", u)
+	}
+	if u := got[4]; u.File != "backupzit-agent-0.87.0-1.aarch64.rpm" {
+		t.Errorf("arm64 rpm: %+v", u)
+	}
+	if u, ok := got[5]; ok {
+		t.Errorf("up-to-date agent offered %+v", u)
+	}
+	if u, ok := got[6]; ok {
+		t.Errorf("386 agent offered %+v", u)
 	}
 }
 
